@@ -338,6 +338,28 @@ SYSTEMD=$([[ $STAGE3_VARIANT == *systemd* ]] && echo "true" || echo "false")
 # In this mode native CPU_FLAGS_X86 are not set (they would make many binary packages unusable).
 USE_BINHOST=true
 
+# The kernel to install.
+#   dist   the prebuilt Gentoo distribution kernel (default, fast, generic)
+#   tuned  compile sys-kernel/gentoo-sources during the install, based on the live system's
+#          config and loaded modules and optimised with the options below (15-60 min build).
+#          If the build fails, the distribution kernel is installed instead. No ZFS root.
+KERNEL_TYPE=dist
+# tuned only: native (this CPU), x86-64-v3 (AVX2 era CPUs) or generic
+KERNEL_CPU_OPT=native
+# tuned only: dynamic (full, switchable with preempt= at boot), full, lazy (6.13+), voluntary, none
+KERNEL_PREEMPT=dynamic
+# tuned only: timer frequency 1000, 300, 250 or 100
+KERNEL_HZ=1000
+# tuned only: build sched_ext so BPF schedulers (scx_*) can be loaded (needs BTF + pahole)
+KERNEL_SCHED_EXT=false
+# tuned only: live (only the modules the live system uses) or full (all of its modules, slower build)
+KERNEL_MODULES=live
+
+# If a command fails, log it and carry on instead of asking shell/retry/abort/continue.
+# The skipped commands are listed at the end and saved to /root/skipped-commands.log.
+# Disk partitioning/formatting failures always stop the install.
+AUTO_SKIP_FAILED_COMMANDS=true
+
 # If set to true, the installer will add ACCEPT_KEYWORDS="~$GENTOO_ARCH"
 # to /etc/portage/make.conf to enable packages in testing (less stable,
 # and most binary packages will not match).

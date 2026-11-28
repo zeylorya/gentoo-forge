@@ -21,7 +21,7 @@ LUKS and mdraid.
 - **Native Gentoo setup instead of hand-rolled boot files**: systemd-boot + `installkernel` + dracut on EFI,
   so *kernel upgrades stay bootable automatically* (no manual initramfs/kernel copying).
   The ESP is mounted at `/boot` (1 GiB), which also works with an encrypted root.
-- **USE-flag/keyword problems are handled automatically**: portage's autounmask writes the needed changes to `/etc/portage`, they are merged with `etc-update`, and the emerge is retried. Real failures (blockers, compile errors) drop into a shell/retry prompt.
+- **USE-flag/keyword problems are handled automatically**: portage's autounmask writes the needed changes to `/etc/portage`, they are merged with `etc-update`, and the emerge is retried. Real failures (blockers, compile errors) are logged and skipped, or drop into a shell/retry prompt if you turn auto-skip off.
 - **Dependency cycles are handled too**: portage's suggested temporary USE changes (e.g. `pillow -truetype`) are applied automatically and reverted at the end of the install.
 - **Sane portage defaults**: stable branch (not `~arch`), `MAKEOPTS` from cores/RAM, `VIDEO_CARDS`
   auto-detected, optional official **binary package host** (signature-checked) for fast installs.
@@ -30,16 +30,86 @@ LUKS and mdraid.
 - **Extras**: optional Flatpak with Flathub (plus the Discover app store on KDE Plasma), the xone Xbox wireless driver, and NVIDIA's proprietary driver with open kernel modules (auto-selected for RTX 50 series).
 - **Bug fixes** (partition numbers >= 10, `-c` config option, DNS symlink for systemd-resolved, unchecked downloads, ...).
 
-### Usage
+### Install Gentoo: exact commands
 
-1. Boot a live environment (an [Arch Linux](https://archlinux.org/download/) ISO is recommended; it ships `iwctl` for Wi-Fi, and `./configure` offers to install `dialog` if missing).
-   Connect to the network (`iwctl` for Wi-Fi).
-2. Get this directory onto the live system (`git clone` or unzip) and `cd` into it.
-3. Run `./configure` as root. Go through the menu, then choose **>> Review and install**.
-   (Or edit `gentoo.conf` by hand, starting from `gentoo.conf.example`, and run `./install`.)
-4. Review the partitioning plan. **The selected disk will be erased.** Confirm, wait, reboot.
+Everything below is typed in the **live environment** (an [Arch Linux ISO](https://archlinux.org/download/) is the recommended one) as root. **The disk you select will be erased.**
 
-Always try it in a VM first (`tests/create-vm-gentoo.sh`, sized for a desktop: 4 vCPUs, 4 GiB RAM, 50 GB disk) before using real hardware. A desktop install wants at least 40 GB of disk and 4 GiB of RAM.
+**1. Boot the ISO in UEFI mode** and check it:
+
+```bash
+ls /sys/firmware/efi >/dev/null && echo "UEFI ok" || echo "booted in BIOS mode"
+```
+
+**2. Connect to the internet.** Ethernet works automatically. For Wi-Fi:
+
+```bash
+iwctl
+# inside iwctl:
+#   device list
+#   station wlan0 scan
+#   station wlan0 get-networks
+#   station wlan0 connect "YourNetwork"
+#   exit
+ping -c 2 gentoo.org
+```
+
+**3. Install the tools and download the installer:**
+
+```bash
+pacman -Sy --needed git dialog
+git clone https://github.com/veylorya/gentoo-forge
+cd gentoo-forge
+```
+
+**4. Configure.** This opens the menu and writes `gentoo.conf`. Pick your disk, init system, bootloader, desktop, user and kernel, then choose **>> Review and install**:
+
+```bash
+./configure
+```
+
+**5. Install.** (Skip this if you chose *Review and install*, it already starts the install.) It asks for confirmation before it touches the disk:
+
+```bash
+./install
+```
+
+**6. Reboot into the new system:**
+
+```bash
+umount -R /tmp/gentoo-install/root 2>/dev/null
+reboot
+```
+
+Remove the USB/ISO when the machine restarts.
+
+**If something is wrong after the install** you can re-enter the system any time from the live ISO:
+
+```bash
+cd gentoo-forge
+./install --chroot /tmp/gentoo-install/root
+```
+
+(If the live ISO was rebooted, mount the new root at `/tmp/gentoo-install/root` and the EFI partition at `/tmp/gentoo-install/root/boot` first.)
+
+Always try it in a VM first (`tests/create-vm-gentoo.sh`). A desktop install wants at least 40 GB of disk and 4 GiB of RAM. You can also write `gentoo.conf` by hand from `gentoo.conf.example` and run `./install`.
+
+### Tuned kernel (optional)
+
+By default the prebuilt `gentoo-kernel-bin` is installed. In `./configure` set **Kernel** to *Tuned* (or `KERNEL_TYPE=tuned` in `gentoo.conf`) to compile `gentoo-sources` during the install instead (roughly 15 to 60 minutes):
+
+| Option | Values | What it does |
+|---|---|---|
+| `KERNEL_CPU_OPT` | `native` (default), `x86-64-v3`, `generic` | Optimises for this CPU. `native` kernels may not boot on other CPUs. |
+| `KERNEL_PREEMPT` | `dynamic` (default), `full`, `lazy` (6.13+), `voluntary`, `none` | Preemption model. `dynamic` is full preemption you can change at boot with `preempt=`. |
+| `KERNEL_HZ` | `1000` (default), `300`, `250`, `100` | Timer frequency. |
+| `KERNEL_SCHED_EXT` | `false` (default), `true` | Builds sched_ext so BPF schedulers (`scx_*`) can be loaded. Needs BTF and `pahole`, longer build. |
+| `KERNEL_MODULES` | `live` (default), `full` | `live` keeps only the modules the live system uses, `full` keeps all of them. |
+
+The kernel starts from the live system's config, keeps boot-critical drivers (NVMe/SATA/virtio, ext4/btrfs/FAT, EFI, LUKS/RAID) built in, adds USB, input, sound, Wi-Fi, Bluetooth and GPU (AMD/Intel) drivers, and is installed through `installkernel` + dracut like the distribution kernel. If the build fails, the distribution kernel is installed instead. ZFS root always uses the distribution kernel. This path is untested on real hardware, so try it in a VM first.
+
+### Failed commands are skipped automatically
+
+With `AUTO_SKIP_FAILED_COMMANDS=true` (default; toggle in the menu) a failing command is logged and the install continues. The skipped commands are listed at the end and saved in `/root/skipped-commands.log`, so you can fix them afterwards from the booted system. Disk partitioning and formatting failures still stop the install, because carrying on would be unsafe. Set it to `false` to get the old interactive shell/retry/abort/continue prompt.
 
 ### What the installer does
 
@@ -80,7 +150,7 @@ partition via a hook (BIOS). Old kernels stay selectable in the boot menu until 
 
 ### Troubleshooting
 
-If an `emerge` fails, the installer shows the error and asks what to do (retry in a shell, skip, abort).
+If an `emerge` fails it is skipped and listed at the end (see above). With `AUTO_SKIP_FAILED_COMMANDS=false` the installer asks what to do instead.
 You can re-enter the finished or half-finished system at any time with `./install --chroot /tmp/gentoo-install/root`.
 See the upstream project for a more detailed FAQ on disk layouts, LUKS and ZFS.
 

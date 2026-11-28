@@ -449,6 +449,13 @@ function load_default_config() {
 
 	USE_BINHOST=true
 	USE_PORTAGE_TESTING=false
+	KERNEL_TYPE=dist
+	KERNEL_CPU_OPT=native
+	KERNEL_PREEMPT=dynamic
+	KERNEL_HZ=1000
+	KERNEL_SCHED_EXT=false
+	KERNEL_MODULES=live
+	AUTO_SKIP_FAILED_COMMANDS=true
 	SELECT_MIRRORS=false
 	SELECT_MIRRORS_LARGE_FILE=false
 
@@ -1425,6 +1432,12 @@ MENU_ITEMS=(
 	"GENTOO_ARCH"
 	"USE_BINHOST"
 	"USE_PORTAGE_TESTING"
+	"KERNEL_TYPE"
+	"KERNEL_CPU_OPT"
+	"KERNEL_PREEMPT"
+	"KERNEL_HZ"
+	"KERNEL_SCHED_EXT"
+	"AUTO_SKIP_FAILED_COMMANDS"
 	"SELECT_MIRRORS"
 	"SELECT_MIRRORS_LARGE_FILE"
 	"ADDITIONAL_PACKAGES"
@@ -2106,6 +2119,100 @@ function BOOTLOADER_menu()  {
 	fi
 }
 
+# ---- Kernel and failure handling --------------------------------------
+
+function KERNEL_TYPE_tag()   { echo "Kernel"; }
+function KERNEL_TYPE_label() { echo "($KERNEL_TYPE)"; }
+function KERNEL_TYPE_show()  { return 0; }
+function KERNEL_TYPE_help()  { echo "dist: the prebuilt Gentoo distribution kernel (fast to install, generic). tuned: compile gentoo-sources during the install, optimised for this CPU with your preemption, timer and scheduler choices. The build takes roughly 15 to 60 minutes. If it fails the distribution kernel is installed instead. Not available with ZFS root."; }
+function KERNEL_TYPE_menu()  {
+	if menu_radiolist_labeled \
+		"Kernel" \
+		"Which kernel should be installed?" \
+		"$KERNEL_TYPE" \
+		"dist" "Distribution kernel (binary, default)" \
+		"tuned" "Tuned, compiled from source"
+	then
+		KERNEL_TYPE="$dialog_out"
+		UNSAVED_CHANGES=true
+	fi
+}
+
+function KERNEL_CPU_OPT_tag()   { echo "  CPU optimisation"; }
+function KERNEL_CPU_OPT_label() { echo "($KERNEL_CPU_OPT)"; }
+function KERNEL_CPU_OPT_show()  { [[ $KERNEL_TYPE == "tuned" ]]; }
+function KERNEL_CPU_OPT_help()  { echo "native optimises for the CPU running the installer (best speed, but the kernel may not boot on a different CPU). x86-64-v3 targets any CPU from about 2015 onward. generic runs everywhere."; }
+function KERNEL_CPU_OPT_menu()  {
+	if menu_radiolist_labeled \
+		"CPU optimisation" \
+		"Compile the kernel for:" \
+		"$KERNEL_CPU_OPT" \
+		"native" "native (this CPU)" \
+		"x86-64-v3" "x86-64-v3 (AVX2 era CPUs)" \
+		"generic" "generic"
+	then
+		KERNEL_CPU_OPT="$dialog_out"
+		UNSAVED_CHANGES=true
+	fi
+}
+
+function KERNEL_PREEMPT_tag()   { echo "  Preemption"; }
+function KERNEL_PREEMPT_label() { echo "($KERNEL_PREEMPT)"; }
+function KERNEL_PREEMPT_show()  { [[ $KERNEL_TYPE == "tuned" ]]; }
+function KERNEL_PREEMPT_help()  { echo "dynamic: full preemption by default, switchable at boot with preempt=. full: lowest latency, best for desktops and games. lazy: full preemption with less overhead (kernel 6.13+). voluntary: balanced. none: highest throughput for servers."; }
+function KERNEL_PREEMPT_menu()  {
+	if menu_radiolist_labeled \
+		"Preemption model" \
+		"Kernel preemption model:" \
+		"$KERNEL_PREEMPT" \
+		"dynamic" "dynamic (switch at boot, recommended)" \
+		"full" "full (lowest latency)" \
+		"lazy" "lazy (6.13+)" \
+		"voluntary" "voluntary" \
+		"none" "none (server throughput)"
+	then
+		KERNEL_PREEMPT="$dialog_out"
+		UNSAVED_CHANGES=true
+	fi
+}
+
+function KERNEL_HZ_tag()   { echo "  Timer frequency"; }
+function KERNEL_HZ_label() { echo "($KERNEL_HZ)"; }
+function KERNEL_HZ_show()  { [[ $KERNEL_TYPE == "tuned" ]]; }
+function KERNEL_HZ_help()  { echo "Higher values give smoother, lower-latency desktops at slightly higher overhead. 1000 is the usual desktop choice, 300 or 250 are balanced, 100 suits servers."; }
+function KERNEL_HZ_menu()  {
+	if menu_radiolist_labeled \
+		"Timer frequency" \
+		"Kernel timer frequency (HZ):" \
+		"$KERNEL_HZ" \
+		"1000" "1000 Hz (desktop)" \
+		"300" "300 Hz" \
+		"250" "250 Hz" \
+		"100" "100 Hz (server)"
+	then
+		KERNEL_HZ="$dialog_out"
+		UNSAVED_CHANGES=true
+	fi
+}
+
+function KERNEL_SCHED_EXT_tag()   { echo "  sched_ext"; }
+function KERNEL_SCHED_EXT_label() { on_off_label "$KERNEL_SCHED_EXT"; }
+function KERNEL_SCHED_EXT_show()  { [[ $KERNEL_TYPE == "tuned" ]]; }
+function KERNEL_SCHED_EXT_help()  { echo "Enable sched_ext (kernel 6.12+) so BPF schedulers such as scx_lavd or scx_bpfland can be loaded at runtime. Requires BTF debug info and pahole, which makes the build longer and the kernel larger."; }
+function KERNEL_SCHED_EXT_menu()  {
+	on_off_toggle "KERNEL_SCHED_EXT"
+	UNSAVED_CHANGES=true
+}
+
+function AUTO_SKIP_FAILED_COMMANDS_tag()   { echo "Skip failed commands"; }
+function AUTO_SKIP_FAILED_COMMANDS_label() { on_off_label "$AUTO_SKIP_FAILED_COMMANDS"; }
+function AUTO_SKIP_FAILED_COMMANDS_show()  { return 0; }
+function AUTO_SKIP_FAILED_COMMANDS_help()  { echo "When a command fails, log it and carry on instead of asking what to do. A list of everything that was skipped is printed at the end and saved to /root/skipped-commands.log. Disk partitioning and formatting failures still stop the install. Turn this off to get the interactive shell/retry/abort/continue prompt."; }
+function AUTO_SKIP_FAILED_COMMANDS_menu()  {
+	on_off_toggle "AUTO_SKIP_FAILED_COMMANDS"
+	UNSAVED_CHANGES=true
+}
+
 # ---- Desktop -----------------------------------------------------------
 
 function desktop_name() {
@@ -2630,6 +2737,13 @@ STAGE3_VARIANT=${STAGE3_VARIANT@Q}
 STAGE3_BASENAME="stage3-\$GENTOO_ARCH-\$STAGE3_VARIANT"
 USE_BINHOST=${USE_BINHOST@Q}
 USE_PORTAGE_TESTING=${USE_PORTAGE_TESTING@Q}
+KERNEL_TYPE=${KERNEL_TYPE@Q}
+KERNEL_CPU_OPT=${KERNEL_CPU_OPT@Q}
+KERNEL_PREEMPT=${KERNEL_PREEMPT@Q}
+KERNEL_HZ=${KERNEL_HZ@Q}
+KERNEL_SCHED_EXT=${KERNEL_SCHED_EXT@Q}
+KERNEL_MODULES=${KERNEL_MODULES@Q}
+AUTO_SKIP_FAILED_COMMANDS=${AUTO_SKIP_FAILED_COMMANDS@Q}
 SELECT_MIRRORS=${SELECT_MIRRORS@Q}
 SELECT_MIRRORS_LARGE_FILE=${SELECT_MIRRORS_LARGE_FILE@Q}
 SYSTEMD=\$([[ \$STAGE3_VARIANT == *systemd* ]] && echo "true" || echo "false")

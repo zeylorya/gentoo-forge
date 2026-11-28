@@ -573,6 +573,131 @@ EOF
 	try dd bs=440 conv=notrunc count=1 if=/usr/share/syslinux/gptmbr.bin of="$gptdev"
 }
 
+# Sets one Kconfig symbol only if this kernel version knows it (grep over all Kconfig files).
+function kconfig_symbol_exists() {
+	grep -rqsE "^(menu)?config $1\$" --include='Kconfig*' . 2>/dev/null
+}
+
+# Applies the tuning options (CPU, preemption, timer frequency, scheduler, essential drivers)
+# to ./.config in the current kernel source directory. Never fails the install: a symbol that
+# does not exist in this kernel version is skipped.
+function kernel_tune_config() {
+	local cfg="./scripts/config" opt
+
+	# Boot-critical built-ins, so the system boots even if the initramfs is skipped.
+	for opt in EXT4_FS BTRFS_FS VFAT_FS FAT_FS NLS_CODEPAGE_437 NLS_ISO8859_1 NLS_UTF8 \
+			DEVTMPFS DEVTMPFS_MOUNT TMPFS BLK_DEV_NVME SCSI BLK_DEV_SD ATA SATA_AHCI \
+			VIRTIO_BLK VIRTIO_PCI EFI EFI_STUB EFIVAR_FS CGROUPS BINFMT_ELF BINFMT_SCRIPT \
+			PROC_FS SYSFS BLK_DEV_DM DM_CRYPT MD CRYPTO_XTS CRYPTO_AES; do
+		kconfig_symbol_exists "$opt" && "$cfg" --enable "$opt"
+	done
+
+	# Drivers: wired/wireless, USB, input, sound and the DRM stack for the chosen GPUs.
+	for opt in USB_XHCI_HCD USB_STORAGE HID_GENERIC USB_HID I2C_HID_ACPI SND_HDA_INTEL \
+			SND_USB_AUDIO BT BT_HCIBTUSB CFG80211 MAC80211 DRM DRM_SIMPLEDRM FB_SIMPLE \
+			THERMAL CPU_FREQ ZRAM ZSWAP; do
+		kconfig_symbol_exists "$opt" && "$cfg" --module "$opt"
+	done
+	kconfig_symbol_exists CPU_FREQ_GOV_SCHEDUTIL && "$cfg" --enable CPU_FREQ_GOV_SCHEDUTIL
+	if [[ $VIDEO_CARDS == "auto" || $VIDEO_CARDS == *amd* ]]; then
+		kconfig_symbol_exists DRM_AMDGPU && "$cfg" --module DRM_AMDGPU
+		kconfig_symbol_exists X86_AMD_PSTATE && "$cfg" --enable X86_AMD_PSTATE
+	fi
+	if [[ $VIDEO_CARDS == "auto" || $VIDEO_CARDS == *intel* ]]; then
+		kconfig_symbol_exists DRM_I915 && "$cfg" --module DRM_I915
+		kconfig_symbol_exists DRM_XE && "$cfg" --module DRM_XE
+	fi
+	kconfig_symbol_exists X86_INTEL_PSTATE && "$cfg" --enable X86_INTEL_PSTATE
+
+	# Preemption model: exactly one of the choice symbols is enabled, olddefconfig fixes the rest.
+	local want
+	case "${KERNEL_PREEMPT:-dynamic}" in
+		full)      want=PREEMPT ;;
+		lazy)      want=PREEMPT_LAZY ;;
+		voluntary) want=PREEMPT_VOLUNTARY ;;
+		none)      want=PREEMPT_NONE ;;
+		dynamic)   want=PREEMPT ;;
+	esac
+	if [[ $want == PREEMPT_LAZY ]] && ! kconfig_symbol_exists PREEMPT_LAZY; then
+		ewarn "This kernel has no PREEMPT_LAZY (needs 6.13+), using full preemption instead"
+		want=PREEMPT
+	fi
+	for opt in PREEMPT_NONE PREEMPT_VOLUNTARY PREEMPT PREEMPT_LAZY; do
+		kconfig_symbol_exists "$opt" && "$cfg" --disable "$opt"
+	done
+	"$cfg" --enable "$want"
+	if [[ ${KERNEL_PREEMPT:-dynamic} == "dynamic" ]] && kconfig_symbol_exists PREEMPT_DYNAMIC; then
+		"$cfg" --enable PREEMPT_DYNAMIC
+	fi
+
+	# Timer frequency (a choice as well).
+	local hz="${KERNEL_HZ:-1000}"
+	for opt in HZ_100 HZ_250 HZ_300 HZ_1000; do "$cfg" --disable "$opt"; done
+	"$cfg" --enable "HZ_$hz"
+	"$cfg" --set-val HZ "$hz"
+	"$cfg" --enable NO_HZ_IDLE --enable HIGH_RES_TIMERS
+
+	# Scheduler: autogroup for desktop responsiveness, optional sched_ext (needs BPF + BTF).
+	"$cfg" --enable SCHED_AUTOGROUP --enable FAIR_GROUP_SCHED --enable CGROUP_SCHED
+	if [[ ${KERNEL_SCHED_EXT:-false} == "true" ]]; then
+		if kconfig_symbol_exists SCHED_CLASS_EXT; then
+			"$cfg" --enable BPF --enable BPF_SYSCALL --enable BPF_JIT \
+				--enable DEBUG_INFO_BTF --enable DEBUG_INFO_BTF_MODULES \
+				--disable DEBUG_INFO_NONE --enable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+				--enable SCHED_CLASS_EXT
+		else
+			ewarn "This kernel has no sched_ext (needs 6.12+), skipping"
+		fi
+	else
+		"$cfg" --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES
+	fi
+
+	# Faster, smaller: no module signing, no debug-info bloat.
+	"$cfg" --disable MODULE_SIG --disable DEBUG_INFO_DWARF5 2>/dev/null
+	"$cfg" --set-str SYSTEM_TRUSTED_KEYS "" --set-str SYSTEM_REVOCATION_KEYS ""
+
+	# CPU optimisation.
+	case "${KERNEL_CPU_OPT:-native}" in
+		native)
+			if kconfig_symbol_exists X86_NATIVE_CPU; then
+				"$cfg" --enable X86_NATIVE_CPU
+			else
+				KERNEL_KCFLAGS="-march=native -O2"
+			fi
+			;;
+		x86-64-v3) KERNEL_KCFLAGS="-march=x86-64-v3 -O2" ;;
+		generic) ;;
+	esac
+}
+
+# Builds and installs a tuned kernel from sys-kernel/gentoo-sources with installkernel + dracut.
+function install_kernel_tuned() {
+	einfo "Building the tuned kernel (cpu: ${KERNEL_CPU_OPT:-native}, preempt: ${KERNEL_PREEMPT:-dynamic}, hz: ${KERNEL_HZ:-1000})"
+	local deps=(sys-kernel/gentoo-sources sys-devel/bc sys-devel/flex sys-devel/bison dev-libs/elfutils app-arch/lz4 dev-util/pahole)
+	try emerge_auto --noreplace "${deps[@]}"
+	[[ -d /usr/src/linux ]] || { ewarn "No /usr/src/linux, falling back to the distribution kernel"; return 1; }
+
+	KERNEL_KCFLAGS=""
+	local jobs; jobs="$(nproc)"
+	(
+		cd /usr/src/linux || exit 1
+		if [[ -r "$TMP_DIR/live-kernel-config" ]]; then
+			cp "$TMP_DIR/live-kernel-config" .config
+		else
+			make defconfig
+		fi
+		make olddefconfig
+		if [[ ${KERNEL_MODULES:-live} == "live" && -r "$TMP_DIR/live-lsmod" ]]; then
+			yes "" | make LSMOD="$TMP_DIR/live-lsmod" localmodconfig
+		fi
+		kernel_tune_config
+		make olddefconfig
+		make -j"$jobs" KCFLAGS="$KERNEL_KCFLAGS" \
+			&& make modules_install \
+			&& make install
+	)
+}
+
 function install_kernel() {
 	einfo "Installing firmware"
 	echo "sys-kernel/linux-firmware linux-fw-redistributable no-source-code" >> /etc/portage/package.license \
@@ -600,8 +725,20 @@ function install_kernel() {
 		try emerge_auto sys-fs/btrfs-progs
 	}
 
-	einfo "Installing the gentoo distribution kernel (binary)"
-	try emerge_auto sys-kernel/gentoo-kernel-bin
+	local kernel_done=false
+	if [[ ${KERNEL_TYPE:-dist} == "tuned" ]]; then
+		if [[ $USED_ZFS == "true" ]]; then
+			ewarn "The tuned kernel does not support ZFS root, using the distribution kernel"
+		elif install_kernel_tuned; then
+			kernel_done=true
+		else
+			ewarn "Tuned kernel build failed, falling back to the distribution kernel"
+		fi
+	fi
+	if [[ $kernel_done != "true" ]]; then
+		einfo "Installing the gentoo distribution kernel (binary)"
+		try emerge_auto sys-kernel/gentoo-kernel-bin
+	fi
 
 	install_nvidia_driver
 
@@ -1167,6 +1304,11 @@ EOF
 	fi
 
 	einfo "Gentoo installation complete."
+	if [[ -s $TMP_DIR/skipped-commands.log ]]; then
+		ewarn "These commands failed and were skipped (full list: /root/skipped-commands.log):"
+		cp "$TMP_DIR/skipped-commands.log" /root/skipped-commands.log 2>/dev/null
+		while IFS=$'\t' read -r _t _s _c; do ewarn "  $_s $_c"; done < "$TMP_DIR/skipped-commands.log"
+	fi
 	[[ $USED_LUKS == "true" ]] \
 		&& einfo "A backup of your luks headers can be found at '$LUKS_HEADER_BACKUP_DIR', in case you want to have a backup."
 	einfo "You may now reboot your system or execute ./install --chroot $ROOT_MOUNTPOINT to enter your system in a chroot."
@@ -1195,12 +1337,24 @@ function copy_live_wifi_profiles() {
 	done
 }
 
+# The tuned kernel is based on the running live system: its config and loaded modules.
+function capture_live_kernel_info() {
+	[[ ${KERNEL_TYPE:-dist} == "tuned" ]] || return 0
+	if [[ -r /proc/config.gz ]]; then
+		zcat /proc/config.gz > "$TMP_DIR/live-kernel-config" 2>/dev/null \
+			|| rm -f "$TMP_DIR/live-kernel-config"
+	fi
+	# localmodconfig wants lsmod output format
+	lsmod > "$TMP_DIR/live-lsmod" 2>/dev/null || true
+}
+
 function main_install() {
 	[[ $# == 0 ]] || die "Too many arguments"
 
 	gentoo_umount
 	install_stage3
 	copy_live_wifi_profiles
+	capture_live_kernel_info
 
 	[[ $IS_EFI == "true" ]] \
 		&& mount_efivars

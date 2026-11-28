@@ -141,6 +141,20 @@ function try() {
 			echo "[1;31m * Command failed: [1;33m\$[m $*"
 			echo "Last command failed with exit code $cmd_status"
 
+			# Non-interactive mode: log the failure and carry on, so one broken optional
+			# package never stops the whole install. Disk setup steps are the exception:
+			# continuing after a failed partition/format would install onto nothing.
+			if [[ ${AUTO_SKIP_FAILED_COMMANDS:-true} == "true" ]]; then
+				if [[ "$*" =~ (sgdisk|sfdisk|parted|wipefs|mkfs|mkswap|cryptsetup|mdadm|zpool|zfs\ create) ]]; then
+					die "Disk setup step failed, cannot continue safely: $*"
+				fi
+				echo "[1;33m * Auto-skipping failed command (AUTO_SKIP_FAILED_COMMANDS=true)[m"
+				mkdir -p "${TMP_DIR:-/tmp}" 2>/dev/null
+				printf '%s\t(exit %s)\t%s\n' "$(date +%H:%M:%S)" "$cmd_status" "$*" \
+					>> "${TMP_DIR:-/tmp}/skipped-commands.log" 2>/dev/null
+				return 0
+			fi
+
 			# Prompt until input is valid
 			while true; do
 				echo -n "Specify next action $prompt_parens "

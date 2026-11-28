@@ -64,11 +64,25 @@ function apply_config_defaults() {
 	: "${BOOTLOADER:=systemd-boot}"
 	: "${VIDEO_CARDS:=auto}"
 	: "${USE_BINHOST:=true}"
+	: "${AUTO_SKIP_FAILED_COMMANDS:=true}"
+	: "${KERNEL_TYPE:=dist}"
+	: "${KERNEL_CPU_OPT:=native}"
+	: "${KERNEL_PREEMPT:=dynamic}"
+	: "${KERNEL_HZ:=1000}"
+	: "${KERNEL_SCHED_EXT:=false}"
+	: "${KERNEL_MODULES:=live}"
 	: "${USE_PORTAGE_TESTING:=false}"
 	[[ -v ADDITIONAL_PACKAGES ]] || ADDITIONAL_PACKAGES=()
 }
 
 function check_config() {
+	[[ $AUTO_SKIP_FAILED_COMMANDS =~ ^(true|false)$ ]] || die "AUTO_SKIP_FAILED_COMMANDS must be true or false"
+	[[ $KERNEL_TYPE =~ ^(dist|tuned)$ ]] || die "KERNEL_TYPE must be one of: dist, tuned"
+	[[ $KERNEL_CPU_OPT =~ ^(native|x86-64-v3|generic)$ ]] || die "KERNEL_CPU_OPT must be one of: native, x86-64-v3, generic"
+	[[ $KERNEL_PREEMPT =~ ^(dynamic|full|lazy|voluntary|none)$ ]] || die "KERNEL_PREEMPT must be one of: dynamic, full, lazy, voluntary, none"
+	[[ $KERNEL_HZ =~ ^(100|250|300|1000)$ ]] || die "KERNEL_HZ must be one of: 100, 250, 300, 1000"
+	[[ $KERNEL_SCHED_EXT =~ ^(true|false)$ ]] || die "KERNEL_SCHED_EXT must be true or false"
+	[[ $KERNEL_MODULES =~ ^(live|full)$ ]] || die "KERNEL_MODULES must be one of: live, full"
 	local user_regex='^[a-z_][a-z0-9_-]{0,31}$'
 	[[ $ROOT_PASSWORD_MODE =~ ^(set|locked|ask)$ ]] \
 		|| die "ROOT_PASSWORD_MODE must be one of: set, locked, ask"

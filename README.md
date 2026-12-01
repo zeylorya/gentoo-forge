@@ -57,7 +57,7 @@ ping -c 2 gentoo.org
 
 ```bash
 pacman -Sy --needed git dialog
-git clone https://github.com/veylorya/gentoo-forge
+git clone https://github.com/zeylorya/gentoo-forge
 cd gentoo-forge
 ```
 
